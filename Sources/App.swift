@@ -1,3 +1,4 @@
+import AVFoundation
 import RealityKit
 import SwiftUI
 
@@ -13,6 +14,7 @@ struct ContentView: View {
     @State private var stl: URL?
     @State private var status = ""
     @State private var building = false
+    @State private var torchOn = false
 
     var body: some View {
         if !ObjectCaptureSession.isSupported {
@@ -61,6 +63,7 @@ struct ContentView: View {
                 default:
                     ProgressView()
                 }
+                Button(torchOn ? "Light off" : "Light on") { setTorch(!torchOn) }
                 Button("Cancel", role: .destructive) {
                     session.cancel()
                     self.session = nil
@@ -69,6 +72,7 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .padding()
         }
+        .onDisappear { setTorch(false) }
         .task {
             for await state in session.stateUpdates {
                 if case .completed = state {
@@ -81,6 +85,14 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private func setTorch(_ on: Bool) {
+        guard let camera = AVCaptureDevice.default(for: .video), camera.hasTorch,
+              (try? camera.lockForConfiguration()) != nil else { return }
+        defer { camera.unlockForConfiguration() }
+        camera.torchMode = on && camera.isTorchAvailable ? .on : .off
+        torchOn = camera.torchMode == .on
     }
 
     private func hint(_ feedback: ObjectCaptureSession.Feedback) -> String? {
