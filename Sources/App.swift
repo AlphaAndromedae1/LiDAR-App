@@ -1,0 +1,137 @@
+import RealityKit
+import SwiftUI
+
+@main
+struct ScannerApp: App {
+    var body: some Scene { WindowGroup { ContentView() } }
+}
+
+struct ContentView: View {
+    @State private var session: ObjectCaptureSession?
+    @State private var folder: URL?
+    @State private var model: URL?
+    @State private var status = ""
+    @State private var building = false
+
+    var body: some View {
+        if !ObjectCaptureSession.isSupported {
+            Text("This app needs an iPhone or iPad with LiDAR.").padding()
+        } else if let session {
+            capture(session)
+        } else {
+            VStack(spacing: 20) {
+                Button("New scan", action: start)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(building)
+                Text(status).multilineTextAlignment(.center)
+                if let model { ShareLink("Share model", item: model) }
+                Text("Photos and models are also in Files > On My iPhone > Object Scanner.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding()
+        }
+    }
+
+    private func capture(_ session: ObjectCaptureSession) -> some View {
+        ZStack(alignment: .bottom) {
+            ObjectCaptureView(session: session)
+            VStack(spacing: 12) {
+                switch session.state {
+                case .ready:
+                    Button("Find object") { _ = session.startDetecting() }
+                case .detecting:
+                    Button("Start capture") { session.startCapturing() }
+                case .capturing:
+                    Text("\(session.numberOfShotsTaken) photos")
+                    if session.userCompletedScanPass {
+                        Button("Another pass") { session.beginNewScanPass() }
+                        Button("I flipped the object") { session.beginNewScanPassAfterFlip() }
+                    }
+                    Button("Finish") { session.finish() }
+                default:
+                    ProgressView()
+                }
+                Button("Cancel", role: .destructive) {
+                    session.cancel()
+                    self.session = nil
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .padding()
+        }
+        .task {
+            for await state in session.stateUpdates {
+                if case .completed = state {
+                    self.session = nil // frees memory before reconstruction
+                    await build()
+                } else if case .failed(let error) = state {
+                    self.session = nil
+                    status = "Capture failed: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func start() {
+        do {
+            let new = URL.documentsDirectory.appending(path: "scan-\(Int(Date().timeIntervalSince1970))")
+            for name in ["Images", "Checkpoints"] {
+                try FileManager.default.createDirectory(
+                    at: new.appending(path: name), withIntermediateDirectories: true)
+            }
+            var config = ObjectCaptureSession.Configuration()
+            config.checkpointDirectory = new.appending(path: "Checkpoints")
+            let capture = ObjectCaptureSession()
+            capture.start(imagesDirectory: new.appending(path: "Images"), configuration: config)
+            folder = new
+            model = nil
+            status = ""
+            session = capture
+        } catch {
+            status = "Could not start: \(error.localizedDescription)"
+        }
+    }
+
+    // Runs in its own Task: the capture view's task is cancelled when that view goes away.
+    private func build() async {
+        guard let folder else { return }
+        building = true
+        Task {
+            UIApplication.shared.isIdleTimerDisabled = true
+            defer {
+                UIApplication.shared.isIdleTimerDisabled = false
+                building = false
+            }
+            do {
+                var config = PhotogrammetrySession.Configuration()
+                config.checkpointDirectory = folder.appending(path: "Checkpoints")
+                let builder = try PhotogrammetrySession(
+                    input: folder.appending(path: "Images"), configuration: config)
+                let output = folder.appending(path: "model.usdz")
+                status = "Building model. Keep the app open."
+                try builder.process(requests: [.modelFile(url: output)])
+                for try await message in builder.outputs {
+                    switch message {
+                    case .requestProgress(_, let fraction):
+                        status = "Building model: \(Int(fraction * 100))%. Keep the app open."
+                    case .requestError(_, let error):
+                        throw error
+                    case .processingCancelled:
+                        status = "Cancelled. The photos are saved."
+                        return
+                    case .processingComplete:
+                        model = output
+                        status = "Done."
+                        return
+                    default:
+                        break
+                    }
+                }
+            } catch {
+                status = "Model failed: \(error.localizedDescription). The photos are saved."
+            }
+        }
+    }
+}
