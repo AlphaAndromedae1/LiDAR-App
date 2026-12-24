@@ -91,7 +91,11 @@ struct ContentView: View {
         guard let camera = AVCaptureDevice.default(for: .video), camera.hasTorch,
               (try? camera.lockForConfiguration()) != nil else { return }
         defer { camera.unlockForConfiguration() }
-        camera.torchMode = on && camera.isTorchAvailable ? .on : .off
+        if on && camera.isTorchAvailable {
+            try? camera.setTorchModeOn(level: 0.3) // dim, to limit glare
+        } else {
+            camera.torchMode = .off
+        }
         torchOn = camera.torchMode == .on
     }
 
