@@ -40,9 +40,15 @@ struct ContentView: View {
         ZStack(alignment: .bottom) {
             ObjectCaptureView(session: session)
             VStack(spacing: 12) {
+                let messages = session.feedback.compactMap(hint).sorted() + [status]
+                ForEach(messages.filter { !$0.isEmpty }, id: \.self) {
+                    Text($0).padding(8).background(.regularMaterial, in: Capsule())
+                }
                 switch session.state {
                 case .ready:
-                    Button("Find object") { _ = session.startDetecting() }
+                    Button("Find object") {
+                        status = session.startDetecting() ? "" : "No object found. Aim at it and try again."
+                    }
                 case .detecting:
                     Button("Start capture") { session.startCapturing() }
                 case .capturing:
@@ -68,11 +74,23 @@ struct ContentView: View {
                 if case .completed = state {
                     self.session = nil // frees memory before reconstruction
                     await build()
+                    return // releases the capture session while the model builds
                 } else if case .failed(let error) = state {
                     self.session = nil
                     status = "Capture failed: \(error.localizedDescription)"
                 }
             }
+        }
+    }
+
+    private func hint(_ feedback: ObjectCaptureSession.Feedback) -> String? {
+        switch feedback {
+        case .objectTooClose: "Move further away"
+        case .objectTooFar: "Move closer"
+        case .movingTooFast: "Move slower"
+        case .environmentLowLight, .environmentTooDark: "Add more light"
+        case .outOfFieldOfView: "Keep the object in view"
+        default: nil
         }
     }
 
@@ -110,6 +128,8 @@ struct ContentView: View {
             do {
                 var config = PhotogrammetrySession.Configuration()
                 config.checkpointDirectory = folder.appending(path: "Checkpoints")
+                // Finds more detail on plain surfaces such as paint, but builds more slowly.
+                config.featureSensitivity = .high
                 let builder = try PhotogrammetrySession(
                     input: folder.appending(path: "Images"), configuration: config)
                 let output = folder.appending(path: "model.usdz")
@@ -128,9 +148,12 @@ struct ContentView: View {
                         model = output
                         do {
                             let file = folder.appending(path: "model.stl")
-                            try writeSTL(from: output, to: file)
+                            // Off the main thread so the screen does not freeze.
+                            try await Task.detached { try writeSTL(from: output, to: file) }.value
                             stl = file
                             status = "Done."
+                            // Only needed to resume a build; the photos are kept.
+                            try? FileManager.default.removeItem(at: folder.appending(path: "Checkpoints"))
                         } catch {
                             status = "Model saved, but STL export failed: \(error.localizedDescription)"
                         }
