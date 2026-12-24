@@ -3,7 +3,7 @@ import SwiftUI
 
 @main
 struct ScannerApp: App {
-    var body: some Scene { WindowGroup { ContentView() } }
+    var body: some SwiftUI.Scene { WindowGroup { ContentView() } }
 }
 
 struct ContentView: View {
