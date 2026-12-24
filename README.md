@@ -15,4 +15,4 @@ To update, install over the top. Deleting the app deletes its scans.
 
 ## Scan
 New scan > point at the object > Find object > adjust the box > Start capture > circle it > Finish.
-Each scan saves `model.usdz`, `model.stl` (millimetres, for 3D printing; not cleaned up, so crop and repair it before printing) and the photos. They are in Files > On My iPhone > Object Scanner.
+Each scan saves `model.usdz`, `model.stl` (millimetres, for 3D printing; not cleaned up, so crop and repair it before printing) and the photos. They are in Files > On My iPhone > Object Scanner. Photos take most of the space; the app can delete them after a model is built.

@@ -1,4 +1,5 @@
 import AVFoundation
+import QuickLook
 import RealityKit
 import SwiftUI
 
@@ -14,6 +15,9 @@ struct ContentView: View {
     @State private var stl: URL?
     @State private var status = ""
     @State private var building = false
+    @State private var preview: URL?
+    @State private var photos: URL?
+    @State private var confirmDelete = false
     @State private var torchOn = false
     @State private var torchLevel: Float = 0.3 // starts dim, to limit glare
 
@@ -28,14 +32,38 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(building)
                 Text(status).multilineTextAlignment(.center)
-                if let model { ShareLink("Share model (USDZ)", item: model) }
+                if let model {
+                    Button("View model (3D or AR)") { preview = model }
+                    ShareLink("Share model (USDZ)", item: model)
+                }
                 if let stl { ShareLink("Share for 3D printing (STL, mm)", item: stl) }
+                if photos != nil {
+                    Button("Delete photos to save space", role: .destructive) { confirmDelete = true }
+                }
                 Text("Photos and models are also in Files > On My iPhone > Object Scanner.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             .padding()
+            .quickLookPreview($preview)
+            .confirmationDialog("Delete this scan's photos?", isPresented: $confirmDelete,
+                                titleVisibility: .visible) {
+                Button("Delete photos", role: .destructive, action: deletePhotos)
+            } message: {
+                Text("The models stay, but you can't rebuild them in more detail without the photos.")
+            }
+        }
+    }
+
+    private func deletePhotos() {
+        guard let photos else { return }
+        do {
+            try FileManager.default.removeItem(at: photos)
+            self.photos = nil
+            status = "Photos deleted."
+        } catch {
+            status = "Could not delete the photos: \(error.localizedDescription)"
         }
     }
 
@@ -131,6 +159,7 @@ struct ContentView: View {
             folder = new
             model = nil
             stl = nil
+            photos = nil
             status = ""
             session = capture
         } catch {
@@ -169,6 +198,7 @@ struct ContentView: View {
                         return
                     case .processingComplete:
                         model = output
+                        photos = folder.appending(path: "Images")
                         do {
                             let file = folder.appending(path: "model.stl")
                             // Off the main thread so the screen does not freeze.
