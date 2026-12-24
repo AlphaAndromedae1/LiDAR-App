@@ -15,6 +15,7 @@ struct ContentView: View {
     @State private var status = ""
     @State private var building = false
     @State private var torchOn = false
+    @State private var torchLevel: Float = 0.3 // starts dim, to limit glare
 
     var body: some View {
         if !ObjectCaptureSession.isSupported {
@@ -64,6 +65,12 @@ struct ContentView: View {
                     ProgressView()
                 }
                 Button(torchOn ? "Light off" : "Light on") { setTorch(!torchOn) }
+                if torchOn {
+                    Slider(value: $torchLevel, in: 0.1...1) { Text("Light brightness") }
+                        .padding(.horizontal)
+                        .background(.regularMaterial, in: Capsule())
+                        .onChange(of: torchLevel) { setTorch(true) }
+                }
                 Button("Cancel", role: .destructive) {
                     session.cancel()
                     self.session = nil
@@ -92,7 +99,7 @@ struct ContentView: View {
               (try? camera.lockForConfiguration()) != nil else { return }
         defer { camera.unlockForConfiguration() }
         if on && camera.isTorchAvailable {
-            try? camera.setTorchModeOn(level: 0.3) // dim, to limit glare
+            try? camera.setTorchModeOn(level: torchLevel)
         } else {
             camera.torchMode = .off
         }
