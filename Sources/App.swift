@@ -10,6 +10,7 @@ struct ContentView: View {
     @State private var session: ObjectCaptureSession?
     @State private var folder: URL?
     @State private var model: URL?
+    @State private var stl: URL?
     @State private var status = ""
     @State private var building = false
 
@@ -24,7 +25,8 @@ struct ContentView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(building)
                 Text(status).multilineTextAlignment(.center)
-                if let model { ShareLink("Share model", item: model) }
+                if let model { ShareLink("Share model (USDZ)", item: model) }
+                if let stl { ShareLink("Share for 3D printing (STL, mm)", item: stl) }
                 Text("Photos and models are also in Files > On My iPhone > Object Scanner.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -87,6 +89,7 @@ struct ContentView: View {
             capture.start(imagesDirectory: new.appending(path: "Images"), configuration: config)
             folder = new
             model = nil
+            stl = nil
             status = ""
             session = capture
         } catch {
@@ -123,7 +126,14 @@ struct ContentView: View {
                         return
                     case .processingComplete:
                         model = output
-                        status = "Done."
+                        do {
+                            let file = folder.appending(path: "model.stl")
+                            try writeSTL(from: output, to: file)
+                            stl = file
+                            status = "Done."
+                        } catch {
+                            status = "Model saved, but STL export failed: \(error.localizedDescription)"
+                        }
                         return
                     default:
                         break

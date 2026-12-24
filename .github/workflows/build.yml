@@ -10,6 +10,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: swiftc Sources/STL.swift Tests/main.swift -o stlcheck && ./stlcheck
       - run: brew install xcodegen
       - run: xcodegen generate
       - run: >
