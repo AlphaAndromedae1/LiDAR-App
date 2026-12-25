@@ -6,11 +6,20 @@ struct STLError: LocalizedError {
     let errorDescription: String?
 }
 
+/// Factor that turns a length measured on the model into the real one. Nil if it looks like a typo.
+func scaleFactor(model: Double, real: Double) -> Double? {
+    guard model > 0, real > 0, (0.5...2).contains(real / model) else { return nil }
+    return real / model
+}
+
 /// Writes a binary STL in millimetres, Z up (what slicers expect), from a model in metres, Y up.
-func writeSTL(from model: URL, to output: URL) throws {
+/// Returns the height of the written part in millimetres.
+@discardableResult
+func writeSTL(from model: URL, to output: URL, scale: Float = 1) throws -> Float {
     let asset = MDLAsset(url: model)
     var body = Data()
     var count: UInt32 = 0
+    var low = Float.infinity, high = -Float.infinity
 
     for case let mesh as MDLMesh in asset.childObjects(of: MDLMesh.self) {
         let matrix = MDLTransform.globalTransform(with: mesh, atTime: 0)
@@ -22,7 +31,7 @@ func writeSTL(from model: URL, to output: URL) throws {
             let p = (positions.dataStart + Int(index) * positions.stride)
                 .assumingMemoryBound(to: Float.self)
             let w = matrix * SIMD4(p[0], p[1], p[2], 1)
-            return SIMD3(w.x, -w.z, w.y) * 1000
+            return SIMD3(w.x, -w.z, w.y) * 1000 * scale
         }
         for case let part as MDLSubmesh in mesh.submeshes ?? [] {
             guard part.geometryType == .triangles else {
@@ -41,6 +50,8 @@ func writeSTL(from model: URL, to output: URL) throws {
                     }
                 }
                 body.append(contentsOf: [0, 0])
+                low = min(low, a.z, b.z, c.z)
+                high = max(high, a.z, b.z, c.z)
                 count += 1
             }
             withExtendedLifetime(map) {}
@@ -52,4 +63,5 @@ func writeSTL(from model: URL, to output: URL) throws {
     withUnsafeBytes(of: count.littleEndian) { stl.append(contentsOf: $0) }
     stl.append(body)
     try stl.write(to: output, options: .atomic)
+    return high - low
 }

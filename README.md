@@ -14,5 +14,10 @@ The .ipa is unsigned. Not yet tested on a phone.
 To update, install over the top. Deleting the app deletes its scans.
 
 ## Scan
-New scan > point at the object > Find object > adjust the box > Start capture > circle it > Finish.
-Each scan saves `model.usdz`, `model.stl` (millimetres, for 3D printing; not cleaned up, so crop and repair it before printing) and the photos. They are in Files > On My iPhone > Object Scanner. Photos take most of the space; the app can delete them after a model is built.
+New scan > point at the object > Find object > adjust the box > Start capture > circle it. After a full pass, **Check coverage** shows what was captured. Then Finish.
+
+Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivity used), a matching `.stl` (millimetres; crop and repair before printing), the photos and a build cache, in Files > On My iPhone > Object Scanner.
+
+- **Rebuild model from photos** retries or compares settings without rescanning. To compare speed, use the first build of each setting; repeats reuse the cache.
+- **Resize the STL:** enter a length measured on the model and the same length on the real object, both in mm.
+- **Delete photos and build cache** frees space. The scan cannot be rebuilt afterwards. The app shows how much each uses.

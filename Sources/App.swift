@@ -13,13 +13,21 @@ struct ContentView: View {
     @State private var folder: URL?
     @State private var model: URL?
     @State private var stl: URL?
+    @State private var resized: URL?
+    @State private var modelLength: Double?
+    @State private var realLength: Double?
+    @State private var storage = ""
     @State private var status = ""
     @State private var building = false
+    @State private var reviewing = false
     @State private var preview: URL?
-    @State private var photos: URL?
     @State private var confirmDelete = false
     @State private var torchOn = false
     @State private var torchLevel: Float = 0.3 // starts dim, to limit glare
+    @AppStorage("highSensitivity") private var highSensitivity = true
+    @FocusState private var typing: Bool
+
+    private let cacheNames = ["Checkpoints", "Checkpoints-high", "Checkpoints-normal"]
 
     var body: some View {
         if !ObjectCaptureSession.isSupported {
@@ -27,99 +35,241 @@ struct ContentView: View {
         } else if let session {
             capture(session)
         } else {
+            home
+        }
+    }
+
+    private var hasPhotos: Bool {
+        guard let folder else { return false }
+        let images = folder.appending(path: "Images").path
+        return !((try? FileManager.default.contentsOfDirectory(atPath: images)) ?? []).isEmpty
+    }
+
+    private var home: some View {
+        ScrollView {
             VStack(spacing: 20) {
                 Button("New scan", action: start)
                     .buttonStyle(.borderedProminent)
                     .disabled(building)
                 Text(status).multilineTextAlignment(.center)
                 if let model {
+                    Text("Showing \(model.lastPathComponent)").font(.footnote)
                     Button("View model (3D or AR)") { preview = model }
                     ShareLink("Share model (USDZ)", item: model)
                 }
                 if let stl { ShareLink("Share for 3D printing (STL, mm)", item: stl) }
-                if photos != nil {
-                    Button("Delete photos to save space", role: .destructive) { confirmDelete = true }
+                if model != nil { resizeControls }
+                if hasPhotos {
+                    Toggle("High feature sensitivity (slower)", isOn: $highSensitivity)
+                        .disabled(building)
+                    Button("Rebuild model from photos", action: build)
+                        .disabled(building)
+                    Button("Delete photos and build cache", role: .destructive) { confirmDelete = true }
+                        .disabled(building)
                 }
+                Text(storage).font(.footnote)
                 Text("Photos and models are also in Files > On My iPhone > Object Scanner.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
             .padding()
-            .quickLookPreview($preview)
-            .confirmationDialog("Delete this scan's photos?", isPresented: $confirmDelete,
-                                titleVisibility: .visible) {
-                Button("Delete photos", role: .destructive, action: deletePhotos)
-            } message: {
-                Text("The models stay, but you can't rebuild them in more detail without the photos.")
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .onAppear(perform: loadLastScan)
+        .quickLookPreview($preview)
+        .confirmationDialog("Delete this scan's photos?", isPresented: $confirmDelete,
+                            titleVisibility: .visible) {
+            Button("Delete photos", role: .destructive, action: deletePhotos)
+        } message: {
+            Text("The models stay, but you can't rebuild them without the photos.")
+        }
+    }
+
+    private var resizeControls: some View {
+        VStack(spacing: 8) {
+            Text("Resize the STL from one length (mm)").font(.headline)
+            TextField("Length on the model (height after a build)", value: $modelLength, format: .number)
+            TextField("Same length on the real object", value: $realLength, format: .number)
+            Button("Make resized STL", action: resize)
+                .disabled(building || modelLength == nil || realLength == nil)
+            if let resized { ShareLink("Share resized STL", item: resized) }
+        }
+        .textFieldStyle(.roundedBorder)
+        .keyboardType(.decimalPad)
+        .focused($typing)
+    }
+
+    private func resize() {
+        typing = false
+        resized = nil
+        guard let model, let modelLength, let realLength,
+              let factor = scaleFactor(model: modelLength, real: realLength) else {
+            status = "Check the two lengths. Both must be in mm and no more than 2x apart."
+            return
+        }
+        let file = stlURL(for: model, suffix: "-resized")
+        building = true
+        Task {
+            defer { building = false }
+            do {
+                try await Task.detached { _ = try writeSTL(from: model, to: file, scale: Float(factor)) }.value
+                resized = file
+                status = "Resized by \(String(format: "%.1f", (factor - 1) * 100))%."
+                updateStorage()
+            } catch {
+                status = "Resize failed: \(error.localizedDescription)"
             }
         }
     }
 
+    private func stlURL(for model: URL, suffix: String = "") -> URL {
+        let name = model.deletingPathExtension().lastPathComponent + suffix + ".stl"
+        return model.deletingLastPathComponent().appending(path: name)
+    }
+
     private func deletePhotos() {
-        guard let photos else { return }
+        guard let folder else { return }
         do {
-            try FileManager.default.removeItem(at: photos)
-            self.photos = nil
+            for name in ["Images"] + cacheNames {
+                let url = folder.appending(path: name)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            }
             status = "Photos deleted."
         } catch {
             status = "Could not delete the photos: \(error.localizedDescription)"
         }
+        updateStorage()
+    }
+
+    private func bytes(in url: URL) -> Int {
+        let key = URLResourceKey.totalFileAllocatedSizeKey
+        let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [key])
+        var total = 0
+        while let file = files?.nextObject() as? URL {
+            total += (try? file.resourceValues(forKeys: [key]))?.totalFileAllocatedSize ?? 0
+        }
+        return total
+    }
+
+    private func updateStorage() {
+        guard let folder else { storage = ""; return }
+        func text(_ count: Int) -> String {
+            ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+        }
+        let images = bytes(in: folder.appending(path: "Images"))
+        let cache = cacheNames.reduce(0) { $0 + bytes(in: folder.appending(path: $1)) }
+        storage = "This scan uses \(text(bytes(in: folder))): photos \(text(images)), build cache \(text(cache))."
+    }
+
+    // Lets a scan be rebuilt after the app was closed or crashed.
+    private func loadLastScan() {
+        guard folder == nil else { return }
+        let files = FileManager.default
+        let scans = ((try? files.contentsOfDirectory(atPath: URL.documentsDirectory.path)) ?? [])
+            .filter { $0.hasPrefix("scan-") }
+            .sorted(by: >)
+        let preferred = highSensitivity ? ["model-high", "model-normal"] : ["model-normal", "model-high"]
+        for scan in scans {
+            let url = URL.documentsDirectory.appending(path: scan)
+            folder = url
+            model = (preferred + ["model"]).map { url.appending(path: $0 + ".usdz") }
+                .first { files.fileExists(atPath: $0.path) }
+            if model == nil && !hasPhotos { continue }
+            stl = model.map { stlURL(for: $0) }.flatMap { files.fileExists(atPath: $0.path) ? $0 : nil }
+            updateStorage()
+            return
+        }
+        folder = nil
     }
 
     private func capture(_ session: ObjectCaptureSession) -> some View {
         ZStack(alignment: .bottom) {
-            ObjectCaptureView(session: session)
+            if reviewing {
+                ObjectCapturePointCloudView(session: session)
+            } else {
+                ObjectCaptureView(session: session)
+            }
             VStack(spacing: 12) {
-                let messages = session.feedback.compactMap(hint).sorted() + [status]
-                ForEach(messages.filter { !$0.isEmpty }, id: \.self) {
-                    Text($0).padding(8).background(.regularMaterial, in: Capsule())
-                }
-                switch session.state {
-                case .ready:
-                    Button("Find object") {
-                        status = session.startDetecting() ? "" : "No object found. Aim at it and try again."
+                if reviewing {
+                    Button("Back to camera") {
+                        reviewing = false
+                        session.resume()
                     }
-                case .detecting:
-                    Button("Start capture") { session.startCapturing() }
-                case .capturing:
-                    Text("\(session.numberOfShotsTaken) photos")
-                    if session.userCompletedScanPass {
-                        Button("Another pass") { session.beginNewScanPass() }
-                        Button("I flipped the object") { session.beginNewScanPassAfterFlip() }
+                } else {
+                    let messages = session.feedback.compactMap(hint).sorted() + [status]
+                    ForEach(messages.filter { !$0.isEmpty }, id: \.self) {
+                        Text($0).padding(8).background(.regularMaterial, in: Capsule())
                     }
-                    Button("Finish") { session.finish() }
-                default:
-                    ProgressView()
-                }
-                Button(torchOn ? "Light off" : "Light on") { setTorch(!torchOn) }
-                if torchOn {
-                    Slider(value: $torchLevel, in: 0.1...1) { Text("Light brightness") }
-                        .padding(.horizontal)
-                        .background(.regularMaterial, in: Capsule())
-                        .onChange(of: torchLevel) { setTorch(true) }
-                }
-                Button("Cancel", role: .destructive) {
-                    session.cancel()
-                    self.session = nil
+                    switch session.state {
+                    case .ready:
+                        Button("Find object") {
+                            status = session.startDetecting() ? "" : "No object found. Aim at it and try again."
+                        }
+                    case .detecting:
+                        Button("Start capture") { session.startCapturing() }
+                    case .capturing:
+                        Text("\(session.numberOfShotsTaken) of \(session.maximumNumberOfInputImages) photos")
+                            .padding(8)
+                            .background(.regularMaterial, in: Capsule())
+                        if session.userCompletedScanPass {
+                            Button("Check coverage") {
+                                setTorch(false)
+                                session.pause()
+                                reviewing = true
+                            }
+                            Button("Another pass") { session.beginNewScanPass() }
+                            Button("I flipped the object") { session.beginNewScanPassAfterFlip() }
+                        }
+                        Button("Finish") { session.finish() }
+                    default:
+                        ProgressView()
+                    }
+                    Button(torchOn ? "Light off" : "Light on") { setTorch(!torchOn) }
+                    Button("Cancel", role: .destructive) {
+                        session.cancel()
+                        endCapture()
+                    }
                 }
             }
             .buttonStyle(.borderedProminent)
             .padding()
+        }
+        // Vertical, at the top right, so it stays clear of the capture dial.
+        .overlay(alignment: .topTrailing) {
+            if torchOn && !reviewing {
+                Slider(value: $torchLevel, in: 0.1...1) { Text("Light brightness") }
+                    .frame(width: 220)
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 44, height: 240)
+                    .background(.regularMaterial, in: Capsule())
+                    .onChange(of: torchLevel) { setTorch(true) }
+                    .padding(.top, 60)
+                    .padding(.trailing, 4)
+            }
         }
         .onDisappear { setTorch(false) }
         .task {
             for await state in session.stateUpdates {
                 if case .completed = state {
                     self.session = nil // frees memory before reconstruction
-                    await build()
+                    build()
                     return // releases the capture session while the model builds
                 } else if case .failed(let error) = state {
-                    self.session = nil
                     status = "Capture failed: \(error.localizedDescription)"
+                    endCapture()
                 }
             }
         }
+    }
+
+    private func endCapture() {
+        session = nil
+        folder = nil // so the home screen reloads the latest usable scan
+        model = nil
+        stl = nil
     }
 
     private func setTorch(_ on: Bool) {
@@ -159,8 +309,12 @@ struct ContentView: View {
             folder = new
             model = nil
             stl = nil
-            photos = nil
+            resized = nil
+            modelLength = nil
+            realLength = nil
+            storage = ""
             status = ""
+            reviewing = false
             session = capture
         } catch {
             status = "Could not start: \(error.localizedDescription)"
@@ -168,25 +322,42 @@ struct ContentView: View {
     }
 
     // Runs in its own Task: the capture view's task is cancelled when that view goes away.
-    private func build() async {
+    private func build() {
         guard let folder else { return }
+        let mode = highSensitivity ? "high" : "normal"
         building = true
         Task {
             UIApplication.shared.isIdleTimerDisabled = true
+            // Each setting gets its own copy of the capture cache, so the two builds stay comparable.
+            let cache = folder.appending(path: "Checkpoints-\(mode)")
             defer {
                 UIApplication.shared.isIdleTimerDisabled = false
                 building = false
+                updateStorage()
             }
             do {
+                let files = FileManager.default
+                if !files.fileExists(atPath: cache.path) {
+                    let captured = folder.appending(path: "Checkpoints")
+                    if files.fileExists(atPath: captured.path) {
+                        try files.copyItem(at: captured, to: cache)
+                    } else {
+                        try files.createDirectory(at: cache, withIntermediateDirectories: true)
+                    }
+                }
                 var config = PhotogrammetrySession.Configuration()
-                config.checkpointDirectory = folder.appending(path: "Checkpoints")
-                // Finds more detail on plain surfaces such as paint, but builds more slowly.
-                config.featureSensitivity = .high
+                config.checkpointDirectory = cache
+                // High finds more on plain surfaces such as paint, but builds more slowly.
+                config.featureSensitivity = mode == "high" ? .high : .normal
                 let builder = try PhotogrammetrySession(
                     input: folder.appending(path: "Images"), configuration: config)
-                let output = folder.appending(path: "model.usdz")
+                // Build beside the old model so a failed rebuild does not destroy it.
+                let temporary = folder.appending(path: "building.usdz")
+                let output = folder.appending(path: "model-\(mode).usdz")
+                try? files.removeItem(at: temporary)
                 status = "Building model. Keep the app open."
-                try builder.process(requests: [.modelFile(url: output)])
+                let began = Date()
+                try builder.process(requests: [.modelFile(url: temporary)])
                 for try await message in builder.outputs {
                     switch message {
                     case .requestProgress(_, let fraction):
@@ -197,16 +368,19 @@ struct ContentView: View {
                         status = "Cancelled. The photos are saved."
                         return
                     case .processingComplete:
+                        if files.fileExists(atPath: output.path) { try files.removeItem(at: output) }
+                        try files.moveItem(at: temporary, to: output)
                         model = output
-                        photos = folder.appending(path: "Images")
+                        stl = nil
+                        resized = nil
+                        let done = "Done in \(Int(Date().timeIntervalSince(began))) s (\(mode) sensitivity)."
                         do {
-                            let file = folder.appending(path: "model.stl")
+                            let file = stlURL(for: output)
                             // Off the main thread so the screen does not freeze.
-                            try await Task.detached { try writeSTL(from: output, to: file) }.value
+                            let height = try await Task.detached { try writeSTL(from: output, to: file) }.value
                             stl = file
-                            status = "Done."
-                            // Only needed to resume a build; the photos are kept.
-                            try? FileManager.default.removeItem(at: folder.appending(path: "Checkpoints"))
+                            modelLength = (Double(height) * 10).rounded() / 10
+                            status = done
                         } catch {
                             status = "Model saved, but STL export failed: \(error.localizedDescription)"
                         }
@@ -216,6 +390,7 @@ struct ContentView: View {
                     }
                 }
             } catch {
+                try? FileManager.default.removeItem(at: cache) // a bad cache would fail every retry
                 status = "Model failed: \(error.localizedDescription). The photos are saved."
             }
         }

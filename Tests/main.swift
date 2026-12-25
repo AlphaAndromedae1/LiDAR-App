@@ -30,4 +30,9 @@ let values: [Float] = stl.withUnsafeBytes { raw in
 }
 let expected: [Float] = [0, -1, 0, 0, -300, 0, 100, -300, 0, 0, -300, 200]
 precondition(zip(values, expected).allSatisfy { abs($0 - $1) < 0.01 }, "wrong values: \(values)")
+let height = try writeSTL(from: model, to: output, scale: 2)
+precondition(abs(height - 400) < 0.01, "wrong scaled height: \(height)")
+precondition(scaleFactor(model: 100, real: 101) == 1.01)
+precondition(scaleFactor(model: 0, real: 5) == nil && scaleFactor(model: 10, real: -10) == nil)
+precondition(scaleFactor(model: 100, real: 1000) == nil, "a unit mistake must be refused")
 print("STL check passed")
