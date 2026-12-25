@@ -21,3 +21,4 @@ Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivit
 - **Rebuild model from photos** retries or compares settings without rescanning. To compare speed, use the first build of each setting; repeats reuse the cache.
 - **Resize the STL:** enter a length measured on the model and the same length on the real object, both in mm.
 - **Delete photos and build cache** frees space. The scan cannot be rebuilt afterwards. The app shows how much each uses.
+- **Share log** sends the latest scan's `log.txt`: warnings, build progress, heat and errors (times in UTC). If the app is killed, the log stops at the last step.

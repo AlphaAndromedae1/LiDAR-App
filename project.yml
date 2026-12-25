@@ -10,10 +10,12 @@ targets:
     settings:
       SWIFT_VERSION: "5.0"
       TARGETED_DEVICE_FAMILY: "1,2"
+      CURRENT_PROJECT_VERSION: "0"
     info:
       path: Info.plist
       properties:
         CFBundleDisplayName: Object Scanner
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSCameraUsageDescription: The camera is used to scan objects.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

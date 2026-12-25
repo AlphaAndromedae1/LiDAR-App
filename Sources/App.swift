@@ -67,6 +67,10 @@ struct ContentView: View {
                     Button("Delete photos and build cache", role: .destructive) { confirmDelete = true }
                         .disabled(building)
                 }
+                if let file = folder?.appending(path: "log.txt"),
+                   FileManager.default.fileExists(atPath: file.path) {
+                    ShareLink("Share log", item: file)
+                }
                 Text(storage).font(.footnote)
                 Text("Photos and models are also in Files > On My iPhone > Object Scanner.")
                     .font(.footnote)
@@ -77,6 +81,7 @@ struct ContentView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .onAppear(perform: loadLastScan)
+        .onReceive(memoryWarning) { _ in log("memory warning") }
         .quickLookPreview($preview)
         .confirmationDialog("Delete this scan's photos?", isPresented: $confirmDelete,
                             titleVisibility: .visible) {
@@ -119,6 +124,7 @@ struct ContentView: View {
                 updateStorage()
             } catch {
                 status = "Resize failed: \(error.localizedDescription)"
+                log("resize failed: \(error)")
             }
         }
     }
@@ -223,12 +229,16 @@ struct ContentView: View {
                             Button("Another pass") { session.beginNewScanPass() }
                             Button("I flipped the object") { session.beginNewScanPassAfterFlip() }
                         }
-                        Button("Finish") { session.finish() }
+                        Button("Finish") {
+                            log("finish: torch \(torchOn ? String(torchLevel) : "off")")
+                            session.finish()
+                        }
                     default:
                         ProgressView()
                     }
                     Button(torchOn ? "Light off" : "Light on") { setTorch(!torchOn) }
                     Button("Cancel", role: .destructive) {
+                        log("cancelled by user, photos \(session.numberOfShotsTaken)")
                         session.cancel()
                         endCapture()
                     }
@@ -251,8 +261,16 @@ struct ContentView: View {
             }
         }
         .onDisappear { setTorch(false) }
+        .onReceive(memoryWarning) { _ in log("memory warning") }
+        .onChange(of: session.feedback) {
+            log("warnings: \(session.feedback.compactMap(hint).sorted().joined(separator: ", "))")
+        }
+        .onChange(of: session.userCompletedScanPass) {
+            log("pass complete: \(session.userCompletedScanPass), photos \(session.numberOfShotsTaken)")
+        }
         .task {
             for await state in session.stateUpdates {
+                log("capture state: \(state), photos \(session.numberOfShotsTaken), heat \(heat)")
                 if case .completed = state {
                     self.session = nil // frees memory before reconstruction
                     build()
@@ -263,6 +281,43 @@ struct ContentView: View {
                 }
             }
         }
+    }
+
+    private var memoryWarning: NotificationCenter.Publisher {
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+    }
+
+    private var heat: String {
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: "normal"
+        case .fair: "warm"
+        case .serious: "hot"
+        case .critical: "critical"
+        @unknown default: "unknown"
+        }
+    }
+
+    // Written line by line, so it survives the app being killed.
+    private func log(_ message: String) {
+        guard let folder else { return }
+        let url = folder.appending(path: "log.txt")
+        let line = Data("\(Date().ISO8601Format()) \(message)\n".utf8)
+        if let file = try? FileHandle(forWritingTo: url) {
+            defer { try? file.close() }
+            _ = try? file.seekToEnd()
+            try? file.write(contentsOf: line)
+        } else {
+            try? line.write(to: url)
+        }
+    }
+
+    private var deviceSummary: String {
+        let app = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        let key = URLResourceKey.volumeAvailableCapacityForImportantUsageKey
+        let free = (try? URL.documentsDirectory.resourceValues(forKeys: [key]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+        return "app build \(app), \(UIDevice.current.systemName) \(UIDevice.current.systemVersion), "
+            + "free \(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))"
     }
 
     private func endCapture() {
@@ -316,6 +371,7 @@ struct ContentView: View {
             status = ""
             reviewing = false
             session = capture
+            log("new scan: \(deviceSummary)")
         } catch {
             status = "Could not start: \(error.localizedDescription)"
         }
@@ -357,15 +413,23 @@ struct ContentView: View {
                 try? files.removeItem(at: temporary)
                 status = "Building model. Keep the app open."
                 let began = Date()
+                var logged = 0
+                let count = (try? files.contentsOfDirectory(atPath: folder.appending(path: "Images").path))?.count ?? 0
+                log("build start: \(mode) sensitivity, \(count) image files, heat \(heat), \(deviceSummary)")
                 try builder.process(requests: [.modelFile(url: temporary)])
                 for try await message in builder.outputs {
                     switch message {
                     case .requestProgress(_, let fraction):
                         status = "Building model: \(Int(fraction * 100))%. Keep the app open."
+                        if Int(fraction * 10) > logged {
+                            logged = Int(fraction * 10)
+                            log("build \(logged * 10)%, heat \(heat)")
+                        }
                     case .requestError(_, let error):
                         throw error
                     case .processingCancelled:
                         status = "Cancelled. The photos are saved."
+                        log("build cancelled")
                         return
                     case .processingComplete:
                         if files.fileExists(atPath: output.path) { try files.removeItem(at: output) }
@@ -374,6 +438,7 @@ struct ContentView: View {
                         stl = nil
                         resized = nil
                         let done = "Done in \(Int(Date().timeIntervalSince(began))) s (\(mode) sensitivity)."
+                        log("\(done) heat \(heat)")
                         do {
                             let file = stlURL(for: output)
                             // Off the main thread so the screen does not freeze.
@@ -383,6 +448,7 @@ struct ContentView: View {
                             status = done
                         } catch {
                             status = "Model saved, but STL export failed: \(error.localizedDescription)"
+                            log("STL export failed: \(error)")
                         }
                         return
                     default:
@@ -392,6 +458,7 @@ struct ContentView: View {
             } catch {
                 try? FileManager.default.removeItem(at: cache) // a bad cache would fail every retry
                 status = "Model failed: \(error.localizedDescription). The photos are saved."
+                log("build failed: \(error), heat \(heat)")
             }
         }
     }

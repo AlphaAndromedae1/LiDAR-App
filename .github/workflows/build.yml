@@ -16,7 +16,8 @@ jobs:
       - run: >
           xcodebuild -project ObjectScanner.xcodeproj -scheme ObjectScanner
           -configuration Release -sdk iphoneos -destination 'generic/platform=iOS'
-          -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          -derivedDataPath build CODE_SIGNING_ALLOWED=NO
+          CURRENT_PROJECT_VERSION=${{ github.run_number }} build
       - run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ObjectScanner.app Payload/
