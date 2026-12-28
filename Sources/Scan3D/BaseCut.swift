@@ -10,6 +10,10 @@ struct PrintMesh {
     var isZUp = true
 
     var isEmpty: Bool { vertices.isEmpty || triangles.isEmpty }
+    var maxExtentMM: Float {
+        let d = boundingBox.max - boundingBox.min
+        return max(d.x, d.y, d.z)
+    }
     var boundingBox: (min: SIMD3<Float>, max: SIMD3<Float>) {
         vertices.reduce((SIMD3(repeating: .infinity), SIMD3(repeating: -.infinity))) {
             (simd_min($0.0, $1), simd_max($0.1, $1))
@@ -271,6 +275,46 @@ extension PrintMesh {
 
         guard !outTris.isEmpty else { return self }
         return PrintMesh(vertices: outVerts, triangles: outTris, isZUp: isZUp).compacted()
+    }
+
+    // MARK: - Triangle Deduplication
+
+    private func deduplicatedTriangles(
+        from source: [SIMD3<UInt32>],
+        remap: [Int],
+        vertexCount: Int
+    ) -> [SIMD3<UInt32>] {
+        struct UnorderedTriKey: Hashable {
+            let a: Int
+            let b: Int
+            let c: Int
+
+            init(_ i0: Int, _ i1: Int, _ i2: Int) {
+                var x = i0, y = i1, z = i2
+                if x > y { swap(&x, &y) }
+                if y > z { swap(&y, &z) }
+                if x > y { swap(&x, &y) }
+                self.a = x
+                self.b = y
+                self.c = z
+            }
+        }
+
+        var seen = Set<UnorderedTriKey>()
+        seen.reserveCapacity(source.count)
+        var out: [SIMD3<UInt32>] = []
+        out.reserveCapacity(source.count)
+
+        for tri in source {
+            let i0 = Int(tri.x), i1 = Int(tri.y), i2 = Int(tri.z)
+            guard i0 < vertexCount, i1 < vertexCount, i2 < vertexCount else { continue }
+            let a = remap[i0], b = remap[i1], c = remap[i2]
+            guard a >= 0, b >= 0, c >= 0, a != b, b != c, a != c else { continue }
+            if seen.insert(UnorderedTriKey(a, b, c)).inserted {
+                out.append(SIMD3<UInt32>(UInt32(a), UInt32(b), UInt32(c)))
+            }
+        }
+        return out
     }
 
     private func traceLoops(from adjacency: [UInt32: [UInt32]]) -> [[UInt32]] {
