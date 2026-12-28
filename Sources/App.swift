@@ -24,6 +24,7 @@ struct ContentView: View {
     @State private var modelLength: Double?
     @State private var realLength: Double?
     @State private var storage = ""
+    @State private var allPhotos = 0 // bytes, in every scan
     @State private var status = ""
     @State private var building = false
     @State private var reviewing = false
@@ -75,7 +76,9 @@ struct ContentView: View {
                         .disabled(building)
                     Button("Rebuild model from photos", action: build)
                         .disabled(building)
-                    Button("Delete photos and build cache", role: .destructive) { confirmDelete = true }
+                }
+                if allPhotos > 0 {
+                    Button("Delete photos", role: .destructive) { confirmDelete = true }
                         .disabled(building)
                 }
                 if let file = folder?.appending(path: "log.txt"),
@@ -94,11 +97,13 @@ struct ContentView: View {
         .onAppear(perform: loadLastScan)
         .onReceive(memoryWarning) { _ in log("memory warning") }
         .quickLookPreview($preview)
-        .confirmationDialog("Delete this scan's photos?", isPresented: $confirmDelete,
-                            titleVisibility: .visible) {
-            Button("Delete photos", role: .destructive, action: deletePhotos)
+        .confirmationDialog("Delete photos?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            if hasPhotos, let folder {
+                Button("This scan only", role: .destructive) { deletePhotos(from: [folder]) }
+            }
+            Button("All scans (\(sizeText(allPhotos)))", role: .destructive) { deletePhotos(from: scans) }
         } message: {
-            Text("The models stay, but you can't rebuild them without the photos.")
+            Text("Finished models stay, but can't be rebuilt. A scan that has no model yet is lost.")
         }
     }
 
@@ -233,15 +238,26 @@ struct ContentView: View {
         return model.deletingLastPathComponent().appending(path: name)
     }
 
-    private func deletePhotos() {
-        guard let folder else { return }
-        do {
-            for name in ["Images"] + cacheNames {
-                let url = folder.appending(path: name)
-                if FileManager.default.fileExists(atPath: url.path) {
-                    try FileManager.default.removeItem(at: url)
-                }
+    /// Newest first.
+    private var scans: [URL] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: URL.documentsDirectory.path)) ?? [])
+            .filter { $0.hasPrefix("scan-") }
+            .sorted(by: >)
+            .map { URL.documentsDirectory.appending(path: $0) }
+    }
+
+    private func remove(_ names: [String], from scan: URL) throws {
+        for name in names {
+            let url = scan.appending(path: name)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
             }
+        }
+    }
+
+    private func deletePhotos(from scans: [URL]) {
+        do {
+            for scan in scans { try remove(["Images"] + cacheNames, from: scan) }
             status = "Photos deleted."
         } catch {
             status = "Could not delete the photos: \(error.localizedDescription)"
@@ -259,26 +275,33 @@ struct ContentView: View {
         return total
     }
 
+    private func sizeText(_ count: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+    }
+
     private func updateStorage() {
+        let scans = self.scans
+        allPhotos = scans.reduce(0) { $0 + bytes(in: $1.appending(path: "Images")) }
         guard let folder else { storage = ""; return }
-        func text(_ count: Int) -> String {
-            ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
-        }
         let images = bytes(in: folder.appending(path: "Images"))
         let cache = cacheNames.reduce(0) { $0 + bytes(in: folder.appending(path: $1)) }
-        storage = "This scan uses \(text(bytes(in: folder))): photos \(text(images)), build cache \(text(cache))."
+        storage = "This scan uses \(sizeText(bytes(in: folder))): photos \(sizeText(images)), "
+            + "build cache \(sizeText(cache)).\n"
+            + "All \(scans.count) scans use \(sizeText(scans.reduce(0) { $0 + bytes(in: $1) }))."
     }
 
     // Lets a scan be rebuilt after the app was closed or crashed.
     private func loadLastScan() {
         guard folder == nil else { return }
         let files = FileManager.default
-        let scans = ((try? files.contentsOfDirectory(atPath: URL.documentsDirectory.path)) ?? [])
-            .filter { $0.hasPrefix("scan-") }
-            .sorted(by: >)
+        let scans = self.scans
+        // The cache only speeds up a build, so it is kept just for a shown scan that has no model yet.
+        defer {
+            for scan in scans where scan != folder || model != nil { try? remove(cacheNames, from: scan) }
+            updateStorage()
+        }
         let preferred = highSensitivity ? ["model-high", "model-normal"] : ["model-normal", "model-high"]
-        for scan in scans {
-            let url = URL.documentsDirectory.appending(path: scan)
+        for url in scans {
             folder = url
             model = (preferred + ["model"]).map { url.appending(path: $0 + ".usdz") }
                 .first { files.fileExists(atPath: $0.path) }
@@ -286,7 +309,6 @@ struct ContentView: View {
             stl = model.map { stlURL(for: $0) }.flatMap { files.fileExists(atPath: $0.path) ? $0 : nil }
             record = (try? Data(contentsOf: url.appending(path: "record.json")))
                 .flatMap { try? JSONDecoder().decode(ScanRecord.self, from: $0) }
-            updateStorage()
             runChecks()
             return
         }
@@ -608,6 +630,7 @@ struct ContentView: View {
                         stl = nil
                         resized = nil
                         cleaned = nil
+                        try? remove(cacheNames, from: folder)
                         let done = "Done in \(Int(Date().timeIntervalSince(began))) s (\(mode) sensitivity)."
                         log("\(done) heat \(heat)")
                         runChecks()

@@ -18,11 +18,11 @@ New scan > point at the object > Find object > adjust the box > Start capture > 
 - **Check coverage** shows what was captured so far.
 - After the build, **Enough to print** lists what passed and what to scan again. It checks camera angles and holes, not size. Angles are estimated from which way the phone points.
 
-Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivity used), a matching `.stl` (millimetres; crop and repair before printing), the photos and a build cache, in Files > On My iPhone > Object Scanner.
+Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivity used), a matching `.stl` (millimetres; crop and repair before printing) and the photos, in Files > On My iPhone > Object Scanner.
 
-- **Rebuild model from photos** retries or compares settings without rescanning. To compare speed, use the first build of each setting; repeats reuse the cache.
+- **Rebuild model from photos** retries or compares settings without rescanning. It is slower than the first build, because the build cache is deleted once a model is finished.
 - **Resize the STL:** enter a length measured on the model and the same length on the real object, both in mm.
-- **Delete photos and build cache** frees space. The scan cannot be rebuilt afterwards. The app shows how much each uses.
+- **Delete photos** frees space, for this scan or all scans. Finished models stay but cannot be rebuilt; a scan without a model is lost. The app shows how much space is used.
 - **Share log** sends the latest scan's `log.txt`: warnings, build progress, heat and errors (times in UTC). If the app is killed, the log stops at the last step.
 - **Clean up the STL:** smoothing flattens wavy faces while keeping sharp edges; **Cut off bottom** slices off a rough underside and closes it flat. Saved as `-cleaned.stl`; the original is kept. Smoothing changes appearance, not accuracy.
 
