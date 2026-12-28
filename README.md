@@ -22,3 +22,7 @@ Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivit
 - **Resize the STL:** enter a length measured on the model and the same length on the real object, both in mm.
 - **Delete photos and build cache** frees space. The scan cannot be rebuilt afterwards. The app shows how much each uses.
 - **Share log** sends the latest scan's `log.txt`: warnings, build progress, heat and errors (times in UTC). If the app is killed, the log stops at the last step.
+- **Clean up the STL:** smoothing flattens wavy faces while keeping sharp edges; **Cut off bottom** slices off a rough underside and closes it flat. Saved as `-cleaned.stl`; the original is kept. Smoothing changes appearance, not accuracy.
+
+## Credits
+Bottom cut and smoothing are from [scan3d](https://github.com/vanderhaka/scan3d), MIT License; see `Sources/Scan3D/scan3d-LICENSE.txt`.

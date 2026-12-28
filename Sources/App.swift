@@ -14,6 +14,9 @@ struct ContentView: View {
     @State private var model: URL?
     @State private var stl: URL?
     @State private var resized: URL?
+    @State private var cleaned: URL?
+    @State private var smoothing = Smoothing.light
+    @State private var trimBottom = 0.0
     @State private var modelLength: Double?
     @State private var realLength: Double?
     @State private var storage = ""
@@ -59,6 +62,7 @@ struct ContentView: View {
                 }
                 if let stl { ShareLink("Share for 3D printing (STL, mm)", item: stl) }
                 if model != nil { resizeControls }
+                if model != nil { cleanupControls }
                 if hasPhotos {
                     Toggle("High feature sensitivity (slower)", isOn: $highSensitivity)
                         .disabled(building)
@@ -103,6 +107,62 @@ struct ContentView: View {
         .textFieldStyle(.roundedBorder)
         .keyboardType(.decimalPad)
         .focused($typing)
+    }
+
+    private var cleanupControls: some View {
+        VStack(spacing: 8) {
+            Text("Clean up the STL").font(.headline)
+            Picker("Smoothing", selection: $smoothing) {
+                ForEach(Smoothing.allCases) { Text($0.rawValue.capitalized).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Stepper("Cut off bottom: \(String(format: "%.1f", trimBottom)) mm",
+                    value: $trimBottom, in: 0...30, step: 0.5)
+            Button("Make cleaned STL", action: cleanUp)
+                .disabled(building || (smoothing == .off && trimBottom == 0))
+            if let cleaned {
+                Button("View cleaned STL") { preview = cleaned }
+                ShareLink("Share cleaned STL", item: cleaned)
+            }
+            Text("The original STL is kept. Resize lengths, if filled in, are applied too.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func cleanUp() {
+        typing = false
+        cleaned = nil
+        guard let model else { return }
+        var factor = 1.0
+        if let modelLength, let realLength {
+            guard let valid = scaleFactor(model: modelLength, real: realLength) else {
+                status = "Check the two resize lengths, or clear the second one."
+                return
+            }
+            factor = valid
+        }
+        let file = stlURL(for: model, suffix: "-cleaned")
+        let (level, cut, scale) = (smoothing, Float(trimBottom), Float(factor))
+        building = true
+        status = "Cleaning up..."
+        Task {
+            defer { building = false }
+            do {
+                let result = try await Task.detached {
+                    try writeSTL(from: model, to: file, scale: scale, smoothing: level, trimBottom: cut)
+                }.value
+                cleaned = file
+                status = result.openEdges == 0
+                    ? "Cleaned STL ready."
+                    : "Cleaned STL ready, but it has holes. Repair it in your slicer."
+                log("cleanup: smoothing \(level.rawValue), cut \(cut) mm, open edges \(result.openEdges)")
+                updateStorage()
+            } catch {
+                status = "Cleanup failed: \(error.localizedDescription)"
+                log("cleanup failed: \(error)")
+            }
+        }
     }
 
     private func resize() {
@@ -365,6 +425,7 @@ struct ContentView: View {
             model = nil
             stl = nil
             resized = nil
+            cleaned = nil
             modelLength = nil
             realLength = nil
             storage = ""
@@ -437,12 +498,13 @@ struct ContentView: View {
                         model = output
                         stl = nil
                         resized = nil
+                        cleaned = nil
                         let done = "Done in \(Int(Date().timeIntervalSince(began))) s (\(mode) sensitivity)."
                         log("\(done) heat \(heat)")
                         do {
                             let file = stlURL(for: output)
                             // Off the main thread so the screen does not freeze.
-                            let height = try await Task.detached { try writeSTL(from: output, to: file) }.value
+                            let height = try await Task.detached { try writeSTL(from: output, to: file).height }.value
                             stl = file
                             modelLength = (Double(height) * 10).rounded() / 10
                             status = done
