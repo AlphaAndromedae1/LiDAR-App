@@ -15,8 +15,9 @@ extension PrintMesh {
         let (normalPasses, vertexPasses, sigmaRange): (Int, Int, Float)
         switch level {
         case .off: return self
-        case .light: (normalPasses, vertexPasses, sigmaRange) = (8, 6, 0.48)
-        case .medium: (normalPasses, vertexPasses, sigmaRange) = (14, 9, 0.64)
+        // Not the original 0.48 and 0.64: those rounded the corners of a clean cube, by 3 mm on medium.
+        case .light: (normalPasses, vertexPasses, sigmaRange) = (8, 6, 0.35)
+        case .medium: (normalPasses, vertexPasses, sigmaRange) = (20, 20, 0.35)
         }
         guard !isEmpty else { return self }
 
@@ -81,16 +82,5 @@ extension PrintMesh {
             verts = next
         }
         return PrintMesh(vertices: verts, triangles: triangles, isZUp: isZUp)
-    }
-
-    /// Edges used by only one triangle. Zero means the mesh has no holes.
-    var openEdgeCount: Int {
-        var uses: [SIMD2<UInt32>: Int] = [:]
-        for t in triangles {
-            for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] {
-                uses[SIMD2(min(a, b), max(a, b)), default: 0] += 1
-            }
-        }
-        return uses.values.filter { $0 == 1 }.count
     }
 }

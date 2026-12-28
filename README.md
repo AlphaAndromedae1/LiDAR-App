@@ -5,16 +5,18 @@ Object Scanner: scans small items (and, untested, larger ones such as a bumper) 
 ## Get the .ipa
 GitHub > Actions > **Build IPA** > latest run > download **ObjectScanner-ipa** and unzip it.
 
-## Install (jailbroken, iOS 17.3.1, Dopamine)
-The .ipa is unsigned. Not yet tested on a phone.
-1. In Sileo add the source `https://cydia.akemi.ai/` and install **AppSync Unified**. Use only that source.
-2. In Files, unzip the download to get `ObjectScanner.ipa`.
-3. Open it in Filza and tap **Install** (or run `appinst ObjectScanner.ipa`, from the same source).
+## Install
+The .ipa is unsigned. On a jailbroken phone, open it with TrollStore Lite.
 
 To update, install over the top. Deleting the app deletes its scans.
 
 ## Scan
-New scan > point at the object > Find object > adjust the box > Start capture > circle it. After a full pass, **Check coverage** shows what was captured. Then Finish.
+New scan > point at the object > Find object > adjust the box > Start capture > circle it, following the text at the top. Then Finish.
+
+- **Object can be laid on its side** on: circle it standing, lying on one side, then lying on its other side. This is what shows the underside.
+- Off (a bumper, for example): circle it with the phone held low, then high. The underside stays a guess.
+- **Check coverage** shows what was captured so far.
+- After the build, **Enough to print** lists what passed and what to scan again. It checks camera angles and holes, not size. Angles are estimated from which way the phone points.
 
 Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivity used), a matching `.stl` (millimetres; crop and repair before printing), the photos and a build cache, in Files > On My iPhone > Object Scanner.
 
@@ -26,3 +28,5 @@ Each scan saves `model-high.usdz` or `model-normal.usdz` (the feature sensitivit
 
 ## Credits
 Bottom cut and smoothing are from [scan3d](https://github.com/vanderhaka/scan3d), MIT License; see `Sources/Scan3D/scan3d-LICENSE.txt`.
+
+Circle guidance and the print check are adapted from [lidar-scan-to-print](https://github.com/macrokinetic-ai/lidar-scan-to-print), MIT License; see `Sources/lidar-scan-to-print-LICENSE.txt`.

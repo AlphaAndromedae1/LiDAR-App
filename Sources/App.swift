@@ -17,6 +17,10 @@ struct ContentView: View {
     @State private var cleaned: URL?
     @State private var smoothing = Smoothing.light
     @State private var trimBottom = 0.0
+    @State private var record: ScanRecord?
+    @State private var checks: [PrintCheck] = []
+    @State private var look = LookDirection()
+    @AppStorage("canTurnOver") private var canTurnOver = true
     @State private var modelLength: Double?
     @State private var realLength: Double?
     @State private var storage = ""
@@ -54,7 +58,10 @@ struct ContentView: View {
                 Button("New scan", action: start)
                     .buttonStyle(.borderedProminent)
                     .disabled(building)
+                Toggle("Object can be laid on its side", isOn: $canTurnOver)
+                    .disabled(building)
                 Text(status).multilineTextAlignment(.center)
+                if !checks.isEmpty { checkResults }
                 if let model {
                     Text("Showing \(model.lastPathComponent)").font(.footnote)
                     Button("View model (3D or AR)") { preview = model }
@@ -92,6 +99,38 @@ struct ContentView: View {
             Button("Delete photos", role: .destructive, action: deletePhotos)
         } message: {
             Text("The models stay, but you can't rebuild them without the photos.")
+        }
+    }
+
+    private var checkResults: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(checks.allSatisfy(\.passed) ? "Enough to print" : "Not yet enough to print").font(.headline)
+            ForEach(checks, id: \.self) { check in
+                Label(check.text, systemImage: check.passed ? "checkmark.circle" : "exclamationmark.triangle")
+                    .foregroundStyle(check.passed ? Color.primary : Color.orange)
+                    .accessibilityLabel("\(check.passed ? "Passed" : "Problem"): \(check.text)")
+            }
+            if record?.canTurnOver == false {
+                Label("Underside not scanned, so its shape is a guess", systemImage: "info.circle")
+            }
+            Text("Checks coverage and holes, not size.").font(.footnote).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func runChecks() {
+        checks = []
+        guard let model else { return }
+        let record = self.record
+        Task {
+            do {
+                let health = try await Task.detached { try readMesh(from: model).welded().health }.value
+                guard self.model == model else { return } // another scan was opened meanwhile
+                checks = printChecks(record: record, mesh: health)
+                log("print check: " + checks.map { ($0.passed ? "ok " : "PROBLEM ") + $0.text }.joined(separator: "; "))
+            } catch {
+                log("print check failed: \(error)")
+            }
         }
     }
 
@@ -245,7 +284,10 @@ struct ContentView: View {
                 .first { files.fileExists(atPath: $0.path) }
             if model == nil && !hasPhotos { continue }
             stl = model.map { stlURL(for: $0) }.flatMap { files.fileExists(atPath: $0.path) ? $0 : nil }
+            record = (try? Data(contentsOf: url.appending(path: "record.json")))
+                .flatMap { try? JSONDecoder().decode(ScanRecord.self, from: $0) }
             updateStorage()
+            runChecks()
             return
         }
         folder = nil
@@ -280,14 +322,23 @@ struct ContentView: View {
                         Text("\(session.numberOfShotsTaken) of \(session.maximumNumberOfInputImages) photos")
                             .padding(8)
                             .background(.regularMaterial, in: Capsule())
-                        if session.userCompletedScanPass {
+                        if session.userCompletedScanPass || circleDone {
                             Button("Check coverage") {
                                 setTorch(false)
                                 session.pause()
                                 reviewing = true
                             }
-                            Button("Another pass") { session.beginNewScanPass() }
-                            Button("I flipped the object") { session.beginNewScanPassAfterFlip() }
+                            if let record, record.canTurnOver, let next = record.next {
+                                Button("Object is now \(next.title)") {
+                                    self.record?.advance()
+                                    session.beginNewScanPassAfterFlip()
+                                }
+                            }
+                            Button("Another pass") {
+                                // Lying circles start with the button above; only the height changes here.
+                                if circleDone && record?.canTurnOver == false { record?.advance() }
+                                session.beginNewScanPass()
+                            }
                         }
                         Button("Finish") {
                             log("finish: torch \(torchOn ? String(torchLevel) : "off")")
@@ -307,6 +358,19 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .padding()
         }
+        // At the top, clear of the capture dial and the light slider.
+        .overlay(alignment: .top) {
+            if case .capturing = session.state, !reviewing {
+                TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                    Text(guidance)
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+                .padding(.horizontal, 56)
+            }
+        }
         // Vertical, at the top right, so it stays clear of the capture dial.
         .overlay(alignment: .topTrailing) {
             if torchOn && !reviewing {
@@ -320,7 +384,16 @@ struct ContentView: View {
                     .padding(.trailing, 4)
             }
         }
-        .onDisappear { setTorch(false) }
+        .onAppear { look.start() }
+        .onDisappear {
+            setTorch(false)
+            look.stop()
+        }
+        .onChange(of: session.numberOfShotsTaken) { old, new in
+            // The counter may restart after the object is turned.
+            record?.photos += new >= old ? new - old : new
+            if let place = look.now { record?.addPicture(azimuth: place.azimuth, elevation: place.elevation) }
+        }
         .onReceive(memoryWarning) { _ in log("memory warning") }
         .onChange(of: session.feedback) {
             log("warnings: \(session.feedback.compactMap(hint).sorted().joined(separator: ", "))")
@@ -333,6 +406,7 @@ struct ContentView: View {
                 log("capture state: \(state), photos \(session.numberOfShotsTaken), heat \(heat)")
                 if case .completed = state {
                     self.session = nil // frees memory before reconstruction
+                    saveRecord()
                     build()
                     return // releases the capture session while the model builds
                 } else if case .failed(let error) = state {
@@ -340,6 +414,35 @@ struct ContentView: View {
                     endCapture()
                 }
             }
+        }
+    }
+
+    private var circleDone: Bool {
+        record.map { $0.largestGap($0.current) <= ScanRecord.largestAllowedGap } ?? false
+    }
+
+    private var guidance: String {
+        guard let record else { return "" }
+        let title = "Circle \(record.position) of \(record.plan.count), \(record.current.title): "
+            + "\(record.percent(record.current))%"
+        if circleDone {
+            guard let next = record.next else { return title + "\nAll circles done. Tap Finish." }
+            return title + (record.canTurnOver
+                ? "\nDone. Now turn the object so it is \(next.title)."
+                : "\nDone. Tap Another pass, then circle with the \(next.title).")
+        }
+        guard let height = look.now?.elevation else { return title + "\nWalk all the way around it." }
+        if height > record.current.heights.upperBound { return title + "\nHold the phone lower." }
+        if height < record.current.heights.lowerBound { return title + "\nHold the phone higher." }
+        return title + "\nGood height. Walk all the way around it."
+    }
+
+    private func saveRecord() {
+        guard let folder, let record else { return }
+        do {
+            try JSONEncoder().encode(record).write(to: folder.appending(path: "record.json"), options: .atomic)
+        } catch {
+            log("could not save camera angles: \(error)")
         }
     }
 
@@ -383,6 +486,8 @@ struct ContentView: View {
     private func endCapture() {
         session = nil
         folder = nil // so the home screen reloads the latest usable scan
+        record = nil
+        checks = []
         model = nil
         stl = nil
     }
@@ -426,6 +531,8 @@ struct ContentView: View {
             stl = nil
             resized = nil
             cleaned = nil
+            record = ScanRecord(canTurnOver: canTurnOver)
+            checks = []
             modelLength = nil
             realLength = nil
             storage = ""
@@ -481,7 +588,9 @@ struct ContentView: View {
                 for try await message in builder.outputs {
                     switch message {
                     case .requestProgress(_, let fraction):
-                        status = "Building model: \(Int(fraction * 100))%. Keep the app open."
+                        // Only when the number changes: every update redraws the whole home screen.
+                        let text = "Building model: \(Int(fraction * 100))%. Keep the app open."
+                        if text != status { status = text }
                         if Int(fraction * 10) > logged {
                             logged = Int(fraction * 10)
                             log("build \(logged * 10)%, heat \(heat)")
@@ -501,6 +610,7 @@ struct ContentView: View {
                         cleaned = nil
                         let done = "Done in \(Int(Date().timeIntervalSince(began))) s (\(mode) sensitivity)."
                         log("\(done) heat \(heat)")
+                        runChecks()
                         do {
                             let file = stlURL(for: output)
                             // Off the main thread so the screen does not freeze.

@@ -26,7 +26,7 @@ func writeSTL(from model: URL, to output: URL, scale: Float = 1,
     var openEdges = 0
     if smoothing != .off || trimBottom > 0 {
         mesh = mesh.welded().denoised(smoothing).trimmingBottom(byMM: trimBottom)
-        openEdges = mesh.openEdgeCount
+        openEdges = mesh.health.openEdges
     }
     guard !mesh.isEmpty else { throw STLError(errorDescription: "Model has no triangles") }
 
@@ -49,7 +49,7 @@ func writeSTL(from model: URL, to output: URL, scale: Float = 1,
     return STLResult(height: bounds.max.z - bounds.min.z, openEdges: openEdges)
 }
 
-private func readMesh(from model: URL, scale: Float) throws -> PrintMesh {
+func readMesh(from model: URL, scale: Float = 1) throws -> PrintMesh {
     let asset = MDLAsset(url: model)
     var result = PrintMesh(vertices: [], triangles: [])
 

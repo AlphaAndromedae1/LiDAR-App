@@ -69,9 +69,9 @@ func volume(_ mesh: PrintMesh) -> Float {
 
 // Cutting 10 mm off a solid cube leaves a closed 100 x 100 x 90 block.
 let solid = cube(100).welded()
-precondition(solid.openEdgeCount == 0, "test cube is open")
+precondition(solid.health.openEdges == 0, "test cube is open")
 let cut = solid.trimmingBottom(byMM: 10)
-precondition(cut.openEdgeCount == 0, "cut left \(cut.openEdgeCount) open edges")
+precondition(cut.health.openEdges == 0, "cut left \(cut.health.openEdges) open edges")
 precondition(abs(cut.boundingBox.min.z - 10) < 0.01)
 precondition(abs(volume(cut) - 900_000) < 100, "wrong volume \(volume(cut))")
 
@@ -82,8 +82,14 @@ let first = UInt32(shell.vertices.count)
 shell.vertices += inner.vertices
 shell.triangles += inner.triangles.map { $0 &+ first }
 let ring = shell.welded().trimmingBottom(byMM: 50)
-precondition(ring.openEdgeCount == 0, "hollow cut left \(ring.openEdgeCount) open edges")
+precondition(ring.health.openEdges == 0, "hollow cut left \(ring.health.openEdges) open edges")
 precondition(abs(volume(ring) - (500_000 - 108_000)) < 500, "wrong hollow volume \(volume(ring))")
+
+// Smoothing leaves a clean cube alone, corners included.
+for level in [Smoothing.light, .medium] {
+    let moved = zip(solid.denoised(level).vertices, solid.vertices).map { simd_distance($0, $1) }.max()!
+    precondition(moved < 0.2, "\(level) moved a clean cube by \(moved) mm")
+}
 
 // Smoothing flattens noise on a face and keeps the cube's corners.
 var noisy = solid
@@ -105,4 +111,34 @@ let smooth = noisy.denoised(.medium)
 precondition(roughness(smooth) < roughness(noisy) / 2, "noise \(roughness(noisy)) -> \(roughness(smooth))")
 let size = smooth.boundingBox.max - smooth.boundingBox.min
 precondition(simd_reduce_max(simd_abs(size - 100)) < 1, "corners moved: \(size)")
-print("STL check passed")
+
+// Loose parts and holes are found.
+precondition(solid.health.pieces == 1 && shell.welded().health.pieces == 2)
+var holed = solid
+holed.triangles.removeLast()
+precondition(holed.health.openEdges == 3)
+
+// A full standing circle at the right height counts; the wrong height does not.
+var record = ScanRecord(canTurnOver: true)
+for angle in stride(from: -180.0, to: 180, by: 15) { record.addPicture(azimuth: angle, elevation: 80) }
+precondition(record.percent(.standing) == 0 && record.largestGap(.standing) == 360)
+for angle in stride(from: -180.0, to: 180, by: 15) { record.addPicture(azimuth: angle, elevation: 30) }
+precondition(record.percent(.standing) == 100 && record.largestGap(.standing) == 0)
+record.photos = 60
+precondition(!printChecks(record: record, mesh: solid.health).allSatisfy(\.passed), "the underside was never seen")
+
+// A gap across 0 degrees is measured whole, and fails.
+record.advance()
+for angle in stride(from: 60.0, through: 300, by: 15) { record.addPicture(azimuth: angle, elevation: 30) }
+precondition(record.current == .oneSide && record.largestGap(.oneSide) == 90, "gap \(record.largestGap(.oneSide))")
+
+// All circles done and a closed mesh is enough, also after saving and loading.
+for angle in stride(from: 0.0, to: 360, by: 15) { record.addPicture(azimuth: angle, elevation: 30) }
+record.advance()
+for angle in stride(from: 0.0, to: 360, by: 15) { record.addPicture(azimuth: angle, elevation: 30) }
+precondition(record.next == nil)
+let loaded = try JSONDecoder().decode(ScanRecord.self, from: JSONEncoder().encode(record))
+precondition(printChecks(record: loaded, mesh: solid.health).allSatisfy(\.passed))
+precondition(!printChecks(record: loaded, mesh: holed.health).allSatisfy(\.passed))
+precondition(!printChecks(record: nil, mesh: solid.health).allSatisfy(\.passed))
+print("Checks passed")
